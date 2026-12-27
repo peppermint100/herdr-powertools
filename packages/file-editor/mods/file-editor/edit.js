@@ -403,8 +403,8 @@ export function findPreview(text, match, lineStart) {
   const b = last < text.length ? Math.max(match.end, nextGlyph(text, last)) : text.length;
   return {
     before: text.slice(cut(Math.max(lineStart, a - 32)), a).trimStart(),
-    hit: text.slice(a, Math.min(b, cut(a + 80))).split("\n")[0],
-    after: text.slice(b, cut(b + 80)).split("\n")[0],
+    hit: text.slice(a, Math.min(b, cut(a + 80))).split(/\r?\n/)[0],
+    after: text.slice(b, cut(b + 80)).split(/\r?\n/)[0],
   };
 }
 
@@ -429,12 +429,24 @@ export function findRuns(value, tab) {
   return runs;
 }
 
+// A range as Herdr's editor selects it: an edge never falls inside a \r\n.
+export function selectable(text, { start, end }) {
+  const inside = at => text[at - 1] === "\r" && text[at] === "\n";
+  return { start: inside(start) ? start - 1 : start, end: inside(end) ? (start === end ? end - 1 : end + 1) : end };
+}
+
+// Where the text of a line stops: before its \n, and the \r of a Windows line break.
+function lineEnd(text, starts, line) {
+  const next = starts[line + 1];
+  return next === undefined ? text.length : next - (text[next - 2] === "\r" ? 2 : 1);
+}
+
 export function findRows(text, starts, columns, tab) {
   if (!columns) return starts;
   const rows = [], flags = {};
   let measured = 0;
   for (let i = 0; i < starts.length; i++) {
-    const start = starts[i], end = (starts[i + 1] ?? text.length + 1) - 1;
+    const start = starts[i], end = lineEnd(text, starts, i);
     rows.push(start);
     if ((end - start) * Math.max(2, tab) <= columns) continue;
     const line = text.slice(start, end), plain = !/[^\x20-\x7e]/.test(line);
@@ -489,10 +501,13 @@ function measureSlice(text, start, end, tab, left) {
 // keep a bounded window around a distant match instead of shaping a whole file.
 export function findRow({ text, rows, starts, columns, tab, capacity }, i, m) {
   const line = rowAt(starts, rows[i]);
-  let start = rows[i], end = Math.min(rows[i + 1] ?? text.length, (starts[line + 1] ?? text.length + 1) - 1);
+  const stop = lineEnd(text, starts, line), next = starts[line + 1];
+  let start = rows[i], end = Math.min(rows[i + 1] ?? text.length, stop);
   const flags = {};
   let a = Math.max(start, m.start), b = Math.min(end, m.end);
-  const newline = a === end && text[end] === "\n" && m.end > end;
+  // A match can start at the \n of a Windows line break, after the row's end.
+  if (end === stop && a < next) a = Math.min(a, end);
+  const newline = a === end && end === stop && next !== undefined && m.end > end;
   const hit = a < b || newline;
   // Only expand the painted range. Replace and Go to line keep the exact match.
   if (a < b) {

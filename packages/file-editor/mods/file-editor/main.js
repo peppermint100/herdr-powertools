@@ -182,6 +182,8 @@ const veilOf = node => (node?.content?.tab ? Number(node.content.pane?.veil) || 
   : (node?.children ?? []).reduce((found, child) => found || veilOf(child), 0));
 // A theme color at `alpha` (two hex digits), when it is a plain #rrggbb.
 const tint = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color + alpha : color);
+// Whether the selection `sel` is the range `m` of the text.
+const selects = (text, m, sel) => same(edit.selectable(text, m), edit.selectable(text, sel));
 // The editor's indent for a text (edit.indent()).
 const indentOf = d => edit.indent(d.text, d.name);
 const codeColors = t => ({
@@ -286,7 +288,7 @@ export default class FileEditor extends View {
     side.query.on("submit", (e, cx) => { if (e.secondary) this.goTo(cx, side); else this.step(e.shift ? -1 : 1, side); cx.notify(); });
     side.to.on("submit", (_e, cx) => { this.replaceOne(cx, side); cx.notify(); });
     for (const [name, input] of [["query", side.query], ["to", side.to]]) {
-      input.on("focus", (_e, cx) => { side.find.focused = name; this.enter(side); this.locateMatch(this.doc(side)); cx.notify(); });
+      input.on("focus", (_e, cx) => { side.find.focused = name; this.enter(side); this.found(side); cx.notify(); });
       input.on("blur", (_e, cx) => {
         if (side.find.focused === name) {
           this.finishAlignment(side);
@@ -1267,7 +1269,7 @@ export default class FileEditor extends View {
     const r = d?.state ? edit.find(d.text, side.query.value(), f) : { matches: [] };
     f.matches = r.matches; f.error = r.error ?? null;
     const sel = d?.state ? this.cursor(d) : { start: 0, end: 0 };
-    f.at = f.matches.findIndex(m => same(m, sel));
+    f.at = f.matches.findIndex(m => selects(d.text, m, sel));
     if (reveal && f.matches.length && d) {
       const from = f.at >= 0 ? f.at : f.matches.findIndex(m => m.start >= sel.start);
       f.at = from < 0 ? 0 : from;
@@ -1299,7 +1301,7 @@ export default class FileEditor extends View {
     const f = side.find, d = this.doc(side), n = f.matches.length;
     if (!d?.state || !n) return;
     const sel = this.cursor(d);
-    let at = f.matches.findIndex(m => same(m, sel));
+    let at = f.matches.findIndex(m => selects(d.text, m, sel));
     if (at >= 0) at = (at + by + n) % n;
     else if (by > 0) { at = f.matches.findIndex(m => m.start >= sel.start); if (at < 0) at = 0; }
     else { at = n - 1; while (at > 0 && f.matches[at].end > sel.start) at--; if (f.matches[at].end > sel.start) at = n - 1; }
@@ -1324,9 +1326,12 @@ export default class FileEditor extends View {
   replaceOne(cx, side = this.cur) {
     const f = side.find, d = this.editable(side);
     if (!d || !f.matches.length) return;
-    const sel = this.cursor(d), m = f.matches.find(m => same(m, sel));
-    if (!m) return this.step(1, side);
-    const insert = edit.replacement(d.text.slice(m.start, m.end), side.query.value(), f, side.to.value());
+    const sel = this.cursor(d), i = f.matches.findIndex(m => selects(d.text, m, sel));
+    if (i < 0) return this.step(1, side);
+    // Another match was selected in the text: show it first, never replace one the bar doesn't name.
+    if (i !== f.at) { f.at = i; return this.indexPreviewMatches(d); }
+    const m = edit.selectable(d.text, f.matches[i]);
+    const insert = edit.replacement(d.text.slice(f.matches[i].start, f.matches[i].end), side.query.value(), f, side.to.value());
     const at = m.start + insert.length;
     this.apply(d, { range: m, insert, select: { start: at, end: at } });
     // The native change event may arrive after this handler. Use the new
@@ -1859,7 +1864,9 @@ export default class FileEditor extends View {
     s.numberGap = gap / zoom;
     s.gutter = s.numberGap + digits * f.cell;
     // Subtract fixed insets in window pixels before rounding to whole cells.
-    s.capacity = Math.max(1, Math.floor((f.width * zoom - gap - RIGHT_MARGIN) / (f.cell * zoom)) - digits);
+    // An unwrapped row ends at its match: keep it clear of the scrollbar, where a press is not a click.
+    const margin = d.wrap ? RIGHT_MARGIN : SCROLLBAR_WIDTH;
+    s.capacity = Math.max(1, Math.floor((f.width * zoom - gap - margin) / (f.cell * zoom)) - digits);
     const columns = d.wrap ? s.capacity : 0;
     if (s.columns !== columns) {
       s.columns = columns;
@@ -1871,6 +1878,7 @@ export default class FileEditor extends View {
     s.activeRange = edit.findRow(s, s.activeRow, m);
     s.press = s.click = null;
     s.reveal = true;
+    s.aligned = false;
     f.scroll.scroll_to_item(s.activeRow, "center");
   }
 
@@ -1888,7 +1896,10 @@ export default class FileEditor extends View {
 
   alignFind(d, height, cx) {
     const side = d.side, f = side.find, source = f.source, match = f.matches[f.at];
-    if (!source?.rows || !match || !f.height || source.rows.length * height <= f.height) return;
+    if (!source?.rows || !match || !f.height) return;
+    // With Wrap off the editor can also be scrolled sideways: a caret at a row's start undoes that.
+    source.aligned = d.wrap && source.rows.length * height <= f.height;
+    if (source.aligned) return;
     const move = f.align = { doc: d, text: d.text, match };
     const current = () => f.align === move && d.side === side && this.docs.includes(d) && this.shown(d);
     cx.spawn(async cx => {
@@ -1903,12 +1914,15 @@ export default class FileEditor extends View {
         const { rows, activeRow } = source;
         if (activeRow < top || activeRow >= top + visible) return;
         for (const i of [Math.min(rows.length - 1, top + Math.ceil(visible)), top]) {
-          if (d.preview || d.text !== move.text || !same(d.state.selected_range(), move.caret ?? match)) return;
+          if (d.preview || d.text !== move.text || !selects(d.text, move.caret ?? match, d.state.selected_range())) return;
           move.caret = { start: rows[i], end: rows[i] };
           d.state.set_selected_range(move.caret);
           await cx.sleep(MOVE_AFTER);
           if (!current()) return;
         }
+        // Going back to a match past the pane's width scrolls the editor sideways again.
+        const row = source.activeRange;
+        source.aligned = d.wrap || (row.start === rows[activeRow] && match.end <= row.end);
       } finally {
         if (f.align === move) this.finishAlignment(side);
       }
@@ -1994,8 +2008,13 @@ export default class FileEditor extends View {
         if (source.top !== Math.round(f.scroll.offset().y / height)) realign(e, cx);
       })
       .on_mouse_down("left", (e, cx) => {
-        source.press = point(e);
-        if (source.press) cx.stop_propagation();
+        // Only the editor itself can add a cursor or select a block. Until it shows the same
+        // rows, its cursor would land on another line: the press is a plain click then.
+        const native = source.aligned && (e.modifiers?.alt || e.modifiers?.shift);
+        source.press = native ? null : point(e);
+        if (!source.press) return;
+        source.press.link = linkModifier(e);
+        cx.stop_propagation();
       })
       .on_mouse_up("left", (e, cx) => {
         const from = source.press, to = point(e);
@@ -2004,10 +2023,12 @@ export default class FileEditor extends View {
         cx.stop_propagation();
         this.finishAlignment(d.side);
         const click = from.at === to.at;
-        const range = click && to.onMatch ? m : { start: Math.min(from.at, to.at), end: Math.max(from.at, to.at) };
+        const url = click && from.link && linkModifier(e) && to.glyph >= 0 && edit.urlAt(text, { start: to.glyph, end: to.glyph + 1 });
+        const range = click && to.onMatch && !url ? m : { start: Math.min(from.at, to.at), end: Math.max(from.at, to.at) };
         source.click = click ? { range, glyph: to.glyph } : null;
         d.state.set_selected_range(range);
         d.state.focus();
+        if (url) openWeb(url, cx);
         cx.notify();
       })
       .child(v_virtual_list(id, rows.length, height, i => String(i),
@@ -2023,7 +2044,7 @@ export default class FileEditor extends View {
     return div().id(`fe-find-click-${d.n}`).absolute().inset_0()
       .on_mouse_down("left", (e, cx) => {
         const click = s.click;
-        if (e.click_count > 1 && click && s.text === d.text && same(d.state.selected_range(), click.range)) {
+        if (e.click_count > 1 && click && s.text === d.text && selects(d.text, click.range, d.state.selected_range())) {
           cx.stop_propagation();
           const word = click.glyph >= 0 && edit.wordAt(d.text, click.glyph);
           if (e.click_count >= 3) click.range = edit.lines(d.text, click.range);
