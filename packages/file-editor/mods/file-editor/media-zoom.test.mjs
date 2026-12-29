@@ -1572,8 +1572,8 @@ test("Cmd-click under Find opens the link pressed, on the match too", () => {
   }
 });
 
-test("A line break matched in a Windows file stays the current match and is replaced whole", () => {
-  const { editor, d, f, cx } = findView("a\r\nb", "\\n");
+const windowsFile = (text, query) => {
+  const found = findView(text, query), { editor, d, f } = found;
   let selection = { start: 0, end: 0 };
   d.state.selected_range = () => selection;
   d.state.set_selected_range = range => { selection = edit.selectable(d.text, range); }; // as Herdr does
@@ -1581,11 +1581,26 @@ test("A line break matched in a Windows file stays the current match and is repl
   d.state.replace = value => { d.text = d.text.slice(0, selection.start) + value + d.text.slice(selection.end); };
   f.regex = true;
   editor.search(true);
-  editor.found(d.side);
-  assert.equal(f.at, 0);
-  d.side.to.set_value("X");
-  editor.replaceOne(cx);
-  assert.equal(d.text, "aXb");
+  return found;
+};
+
+test("Replace changes only the half of a Windows line break that matched, as Replace all does", () => {
+  for (const [query, to, text] of [["\\r", "", "a\nb"], ["\\r", "X", "aX\nb"], ["\\n", "X", "a\rXb"], ["\\r\\n", "X", "aXb"]]) {
+    const { editor, d, f, cx } = windowsFile("a\r\nb", query);
+    editor.found(d.side);
+    assert.equal(f.at, 0);
+    d.side.to.set_value(to);
+    assert.equal(edit.replaceAll(d.text, query, f, to).text, text);
+    editor.replaceOne(cx);
+    assert.equal(d.text, text);
+  }
+});
+
+test("Next and Previous pass a Windows line break matched in halves", () => {
+  for (const [by, order] of [[1, [1, 2, 3, 0]], [-1, [3, 2, 1, 0]]]) {
+    const { editor, f } = windowsFile("a\r\nx\r", "[\\r\\n]|x");
+    assert.deepEqual(order.map(() => { editor.step(by); return f.at; }), order);
+  }
 });
 
 test("With Wrap off an Alt press is kept from an editor scrolled sideways to its match", async () => {

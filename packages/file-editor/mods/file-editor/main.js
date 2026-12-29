@@ -1330,10 +1330,12 @@ export default class FileEditor extends View {
     if (i < 0) return this.step(1, side);
     // Another match was selected in the text: show it first, never replace one the bar doesn't name.
     if (i !== f.at) { f.at = i; return this.indexPreviewMatches(d); }
-    const m = edit.selectable(d.text, f.matches[i]);
-    const insert = edit.replacement(d.text.slice(f.matches[i].start, f.matches[i].end), side.query.value(), f, side.to.value());
+    const m = f.matches[i];
+    const insert = edit.replacement(d.text.slice(m.start, m.end), side.query.value(), f, side.to.value());
     const at = m.start + insert.length;
-    this.apply(d, { range: m, insert, select: { start: at, end: at } });
+    // Herdr can't select half of a \r\n: take it whole, and put back the half not matched.
+    const range = edit.selectable(d.text, m), { start } = range, end = range.end < m.end ? m.end + 1 : m.end;
+    this.apply(d, { range: { start, end }, insert: d.text.slice(start, m.start) + insert + d.text.slice(m.end, end), select: { start: at, end: at } });
     // The native change event may arrive after this handler. Use the new
     // offsets now so a longer or shorter replacement selects the next hit.
     this.changed(d, cx);

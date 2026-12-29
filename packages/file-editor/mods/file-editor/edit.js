@@ -429,10 +429,10 @@ export function findRuns(value, tab) {
   return runs;
 }
 
-// A range as Herdr's editor selects it: an edge never falls inside a \r\n.
+// A range as Herdr's editor selects it: an edge inside a \r\n moves before it.
 export function selectable(text, { start, end }) {
-  const inside = at => text[at - 1] === "\r" && text[at] === "\n";
-  return { start: inside(start) ? start - 1 : start, end: inside(end) ? (start === end ? end - 1 : end + 1) : end };
+  const edge = at => text[at - 1] === "\r" && text[at] === "\n" ? at - 1 : at;
+  return { start: edge(start), end: edge(end) };
 }
 
 // Where the text of a line stops: before its \n, and the \r of a Windows line break.
